@@ -1,7 +1,7 @@
 {
   "name": "tubewell-khatabook-fullstack",
-  "version": "1.0.0",
-  "description": "Tubewell Khatabook (Bahikhata) - Full-stack irrigation & farmer ledger app with Express + SQLite backend",
+  "version": "1.1.0",
+  "description": "Bohre Tubewell - Full-stack irrigation & farmer ledger app with PostgreSQL (permanent) & SQLite support",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"
@@ -9,6 +9,7 @@
   "dependencies": {
     "better-sqlite3": "^11.5.0",
     "cors": "^2.8.5",
-    "express": "^4.21.1"
+    "express": "^4.21.1",
+    "pg": "^8.13.1"
   }
 }
