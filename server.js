@@ -46,8 +46,11 @@ async function initDB() {
         amount DOUBLE PRECISION NOT NULL,
         date TEXT NOT NULL,
         note TEXT DEFAULT '',
+        deleted_at TIMESTAMPTZ DEFAULT NULL,
         created_at TIMESTAMPTZ DEFAULT now()
       );
+      ALTER TABLE farmers ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ DEFAULT NULL;
+      ALTER TABLE entries ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ DEFAULT NULL;
     `);
     console.log('Connected to PostgreSQL (permanent storage)');
   } else {
@@ -86,6 +89,10 @@ async function initDB() {
         FOREIGN KEY (farmer_id) REFERENCES farmers(id) ON DELETE CASCADE
       );
     `);
+    const fCols = sqliteDb.prepare("PRAGMA table_info(farmers)").all().map(c => c.name);
+    if (!fCols.includes('deleted_at')) sqliteDb.exec("ALTER TABLE farmers ADD COLUMN deleted_at TEXT DEFAULT NULL");
+    const eCols = sqliteDb.prepare("PRAGMA table_info(entries)").all().map(c => c.name);
+    if (!eCols.includes('deleted_at')) sqliteDb.exec("ALTER TABLE entries ADD COLUMN deleted_at TEXT DEFAULT NULL");
     console.log('Connected to local SQLite');
   }
 }
@@ -196,15 +203,19 @@ app.post('/api/admin/change-password', requireAdmin, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+function nowSql() {
+  return USE_PG ? 'NOW()' : "datetime('now')";
+}
+
 app.get('/api/farmer-portal/:phone', async (req, res) => {
   try {
     const last10 = String(req.params.phone || '').replace(/\D/g, '').slice(-10);
     if (!last10) return res.status(400).json({ error: 'Valid mobile number required' });
-    const farmers = await dbAll('SELECT id, name, phone, village, rate_hr AS "rateHr" FROM farmers');
+    const farmers = await dbAll('SELECT id, name, phone, village, rate_hr AS "rateHr" FROM farmers WHERE deleted_at IS NULL');
     const farmer = farmers.find(f => String(f.phone || '').replace(/\D/g, '').slice(-10) === last10);
     if (!farmer) return res.status(404).json({ error: 'No account found with this mobile number' });
     const entries = await dbAll(
-      'SELECT id, farmer_id AS "farmerId", type, mode, hours, rate, amount, date, note FROM entries WHERE farmer_id = ? ORDER BY date DESC, created_at DESC',
+      'SELECT id, farmer_id AS "farmerId", type, mode, hours, rate, amount, date, note FROM entries WHERE farmer_id = ? AND deleted_at IS NULL ORDER BY date DESC, created_at DESC',
       [farmer.id]
     );
     res.json({ farmer, entries });
@@ -213,9 +224,15 @@ app.get('/api/farmer-portal/:phone', async (req, res) => {
 
 app.get('/api/state', requireAdmin, async (_req, res) => {
   try {
-    const farmers = await dbAll('SELECT id, name, phone, village, rate_hr AS "rateHr" FROM farmers ORDER BY created_at DESC');
-    const entries = await dbAll('SELECT id, farmer_id AS "farmerId", type, mode, hours, rate, amount, date, note FROM entries ORDER BY date DESC, created_at DESC');
-    res.json({ farmers, entries });
+    const farmers = await dbAll('SELECT id, name, phone, village, rate_hr AS "rateHr" FROM farmers WHERE deleted_at IS NULL ORDER BY created_at DESC');
+    const entries = await dbAll(
+      'SELECT e.id, e.farmer_id AS "farmerId", e.type, e.mode, e.hours, e.rate, e.amount, e.date, e.note FROM entries e JOIN farmers f ON f.id = e.farmer_id WHERE e.deleted_at IS NULL AND f.deleted_at IS NULL ORDER BY e.date DESC, e.created_at DESC'
+    );
+    const trashFarmers = await dbAll('SELECT id, name, phone, village, rate_hr AS "rateHr", deleted_at AS "deletedAt" FROM farmers WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC');
+    const trashEntries = await dbAll(
+      'SELECT e.id, e.farmer_id AS "farmerId", f.name AS "farmerName", e.type, e.mode, e.hours, e.rate, e.amount, e.date, e.note, e.deleted_at AS "deletedAt" FROM entries e JOIN farmers f ON f.id = e.farmer_id WHERE e.deleted_at IS NOT NULL AND f.deleted_at IS NULL ORDER BY e.deleted_at DESC'
+    );
+    res.json({ farmers, entries, trashFarmers, trashEntries });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -247,9 +264,25 @@ app.put('/api/farmers/:id', requireAdmin, async (req, res) => {
 
 app.delete('/api/farmers/:id', requireAdmin, async (req, res) => {
   try {
+    const info = await dbRun(`UPDATE farmers SET deleted_at = ${nowSql()} WHERE id = ? AND deleted_at IS NULL`, [req.params.id]);
+    if (info.changes === 0) return res.status(404).json({ error: 'Farmer not found' });
+    res.json({ deleted: true, soft: true, id: req.params.id });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/farmers/:id/restore', requireAdmin, async (req, res) => {
+  try {
+    const info = await dbRun('UPDATE farmers SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL', [req.params.id]);
+    if (info.changes === 0) return res.status(404).json({ error: 'Farmer not found in trash' });
+    res.json({ restored: true, id: req.params.id });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.delete('/api/farmers/:id/permanent', requireAdmin, async (req, res) => {
+  try {
     const info = await dbRun('DELETE FROM farmers WHERE id = ?', [req.params.id]);
     if (info.changes === 0) return res.status(404).json({ error: 'Farmer not found' });
-    res.json({ deleted: true, id: req.params.id });
+    res.json({ deleted: true, permanent: true, id: req.params.id });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -268,17 +301,41 @@ app.post('/api/entries', requireAdmin, async (req, res) => {
 
 app.delete('/api/entries/:id', requireAdmin, async (req, res) => {
   try {
+    const info = await dbRun(`UPDATE entries SET deleted_at = ${nowSql()} WHERE id = ? AND deleted_at IS NULL`, [req.params.id]);
+    if (info.changes === 0) return res.status(404).json({ error: 'Entry not found' });
+    res.json({ deleted: true, soft: true, id: req.params.id });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/entries/:id/restore', requireAdmin, async (req, res) => {
+  try {
+    const info = await dbRun('UPDATE entries SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL', [req.params.id]);
+    if (info.changes === 0) return res.status(404).json({ error: 'Entry not found in trash' });
+    res.json({ restored: true, id: req.params.id });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.delete('/api/entries/:id/permanent', requireAdmin, async (req, res) => {
+  try {
     const info = await dbRun('DELETE FROM entries WHERE id = ?', [req.params.id]);
     if (info.changes === 0) return res.status(404).json({ error: 'Entry not found' });
-    res.json({ deleted: true, id: req.params.id });
+    res.json({ deleted: true, permanent: true, id: req.params.id });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 app.delete('/api/state', requireAdmin, async (_req, res) => {
   try {
-    await dbRun('DELETE FROM entries');
-    await dbRun('DELETE FROM farmers');
-    res.json({ cleared: true });
+    await dbRun(`UPDATE entries SET deleted_at = ${nowSql()} WHERE deleted_at IS NULL`);
+    await dbRun(`UPDATE farmers SET deleted_at = ${nowSql()} WHERE deleted_at IS NULL`);
+    res.json({ cleared: true, soft: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.delete('/api/trash', requireAdmin, async (_req, res) => {
+  try {
+    await dbRun('DELETE FROM entries WHERE deleted_at IS NOT NULL');
+    await dbRun('DELETE FROM farmers WHERE deleted_at IS NOT NULL');
+    res.json({ emptied: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -288,6 +345,7 @@ app.get('/api/export/csv', requireAdmin, async (_req, res) => {
       SELECT e.date, f.name AS farmer, f.village, e.type, e.mode, e.hours, e.rate, e.amount, e.note
       FROM entries e
       JOIN farmers f ON f.id = e.farmer_id
+      WHERE e.deleted_at IS NULL AND f.deleted_at IS NULL
       ORDER BY e.date DESC
     `);
     const header = 'Date,Farmer,Address,Type,Mode,Hours,Rate,Amount,Note';

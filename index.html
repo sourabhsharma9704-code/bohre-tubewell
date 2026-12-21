@@ -181,6 +181,10 @@
             <i data-lucide="user-plus" class="w-3.5 h-3.5"></i>
             <span data-i18n="addFarmer">नया किसान</span>
           </button>
+          <button id="btn-trash" type="button" class="relative p-2 rounded-xl bg-emerald-800/70 hover:bg-emerald-700 text-emerald-100 transition" title="ट्रैश / हाल ही में हटाए गए">
+            <i data-lucide="archive-restore" class="w-4 h-4"></i>
+            <span id="trash-badge" class="hidden absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center">0</span>
+          </button>
           <button id="btn-change-pass" type="button" class="p-2 rounded-xl bg-emerald-800/70 hover:bg-emerald-700 text-emerald-100 transition" title="पासवर्ड बदलें">
             <i data-lucide="key-round" class="w-4 h-4"></i>
           </button>
@@ -342,7 +346,12 @@
             <div class="px-4 py-3 bg-slate-50 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
               <button id="btn-mobile-csv" type="button" class="md:hidden font-semibold text-emerald-700" data-i18n="exportCsv">CSV डाउनलोड</button>
               <span class="hidden md:inline">बोहरे ट्यूबवेल • प्रति घंटा दर: ₹70 / ₹80</span>
-              <button id="btn-clear-all" type="button" class="text-rose-600 hover:underline font-medium" data-i18n="clearAll">सारा डेटा मिटाएं</button>
+              <div class="flex items-center gap-3">
+                <button id="btn-footer-trash" type="button" class="text-emerald-700 hover:underline font-medium flex items-center gap-1">
+                  <span>ट्रैश</span> (<span id="footer-trash-count">0</span>)
+                </button>
+                <button id="btn-clear-all" type="button" class="text-rose-600 hover:underline font-medium" data-i18n="clearAll">सारा डेटा मिटाएं</button>
+              </div>
             </div>
           </div>
         </section>
@@ -594,6 +603,29 @@
     </div>
   </div>
 
+  <!-- Modal: Trash / Recently Deleted -->
+  <div id="modal-trash" class="fixed inset-0 z-50 hidden bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="bg-white rounded-t-3xl sm:rounded-2xl max-w-lg w-full p-5 shadow-xl space-y-4 max-h-[88vh] flex flex-col">
+      <div class="flex items-center justify-between shrink-0">
+        <div>
+          <h3 class="text-base font-bold text-slate-800 flex items-center gap-2">
+            <i data-lucide="archive-restore" class="w-4 h-4 text-emerald-700"></i>
+            <span>ट्रैश / हटाया गया डेटा</span>
+          </h3>
+          <p class="text-[11px] text-slate-500">गलती से हटाए गए किसान या एंट्री यहाँ से वापस लाएं</p>
+        </div>
+        <button type="button" class="close-modal p-1.5 rounded-lg text-slate-400 hover:bg-slate-100" data-target="modal-trash">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+      <div id="trash-list-body" class="flex-1 overflow-y-auto space-y-3 pr-1"></div>
+      <div class="pt-2 border-t border-slate-100 flex items-center justify-between shrink-0">
+        <button id="btn-empty-trash" type="button" class="hidden px-3 py-2 rounded-xl text-xs font-bold text-rose-600 hover:bg-rose-50 transition">ट्रैश खाली करें</button>
+        <button type="button" class="close-modal ml-auto px-4 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100" data-target="modal-trash">बंद करें</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Modal: Change Admin Password -->
   <div id="modal-change-pass" class="fixed inset-0 z-50 hidden bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
     <div class="bg-white rounded-t-3xl sm:rounded-2xl max-w-sm w-full p-5 shadow-xl space-y-4">
@@ -770,6 +802,8 @@
       }
 
       let state = loadState();
+      let trashFarmers = [];
+      let trashEntries = [];
       let selectedFarmerId = state.farmers[0]?.id || null;
       let editingFarmerId = null;
       let mobileView = 'list';
@@ -1021,10 +1055,9 @@
             openConfirm('एंट्री हटाएं', 'क्या आप इस लेनदेन को हटाना चाहते हैं?', async () => {
               try {
                 await api('/api/entries/' + encodeURIComponent(id), { method: 'DELETE' });
-                state.entries = state.entries.filter(x => x.id !== id);
-                saveState();
+                await refreshFromServer();
                 renderAll();
-                showToast('एंट्री हटाई गई');
+                showToast('एंट्री ट्रैश में भेजी गई (वापस ला सकते हैं)');
               } catch (ex) { showToast(ex.message); }
             });
           });
@@ -1069,12 +1102,24 @@
         }
       }
 
+      function updateTrashBadge() {
+        const total = trashFarmers.length + trashEntries.length;
+        const badge = document.getElementById('trash-badge');
+        const footerCount = document.getElementById('footer-trash-count');
+        if (badge) {
+          badge.textContent = String(total);
+          badge.classList.toggle('hidden', total === 0);
+        }
+        if (footerCount) footerCount.textContent = String(total);
+      }
+
       function renderAll() {
         applyLanguage();
         renderKPIs();
         renderFarmerList();
         renderFarmerDetail();
         syncMobilePanes();
+        updateTrashBadge();
         lucide.createIcons();
       }
 
@@ -1248,6 +1293,9 @@
           const data = await api('/api/state');
           state.farmers = data.farmers || [];
           state.entries = data.entries || [];
+          trashFarmers = data.trashFarmers || [];
+          trashEntries = data.trashEntries || [];
+          updateTrashBadge();
           if (!selectedFarmerId || !state.farmers.some(f => f.id === selectedFarmerId)) {
             selectedFarmerId = state.farmers[0]?.id || null;
           }
@@ -1296,12 +1344,33 @@
         openModal('modal-confirm');
       }
 
+      function syncFarmerRateUI(val) {
+        const num = Number(val);
+        document.querySelectorAll('.f-rate-preset').forEach(btn => {
+          const isActive = Number(btn.getAttribute('data-rate')) === num;
+          btn.className = isActive
+            ? 'f-rate-preset py-2.5 text-xs font-bold border border-emerald-500 bg-emerald-50 text-emerald-900 rounded-xl'
+            : 'f-rate-preset py-2.5 text-xs font-bold border border-slate-200 rounded-xl hover:bg-emerald-50 hover:border-emerald-400';
+        });
+      }
+
+      function syncWaterRateUI(val) {
+        const num = Number(val);
+        document.querySelectorAll('.w-rate-preset').forEach(btn => {
+          const isActive = Number(btn.getAttribute('data-rate')) === num;
+          btn.className = isActive
+            ? 'w-rate-preset py-2 text-xs font-bold border border-sky-500 bg-sky-50 text-sky-900 rounded-xl'
+            : 'w-rate-preset py-2 text-xs font-bold border border-slate-200 rounded-xl hover:bg-sky-50';
+        });
+      }
+
       function openAddFarmerModal() {
         editingFarmerId = null;
         document.getElementById('modal-farmer-title').textContent = state.lang === 'hi' ? 'नया किसान जोड़ें' : 'Add Farmer';
         document.getElementById('form-farmer').reset();
         document.getElementById('input-farmer-village').value = DEFAULT_ADDRESS;
         document.getElementById('input-farmer-rate-hr').value = 80;
+        syncFarmerRateUI(80);
         openModal('modal-farmer');
       }
 
@@ -1314,6 +1383,7 @@
         document.getElementById('input-farmer-phone').value = f.phone || '';
         document.getElementById('input-farmer-village').value = f.village || DEFAULT_ADDRESS;
         document.getElementById('input-farmer-rate-hr').value = f.rateHr;
+        syncFarmerRateUI(f.rateHr);
         openModal('modal-farmer');
       }
 
@@ -1322,6 +1392,7 @@
         if (!f) return;
         document.getElementById('w-date').value = todayISO();
         document.getElementById('w-rate').value = f.rateHr;
+        syncWaterRateUI(f.rateHr);
         updateWaterPreview();
         openModal('modal-water');
       }
@@ -1374,15 +1445,27 @@
 
       document.querySelectorAll('.f-rate-preset').forEach(btn => {
         btn.addEventListener('click', () => {
-          document.getElementById('input-farmer-rate-hr').value = btn.getAttribute('data-rate');
+          const r = btn.getAttribute('data-rate');
+          document.getElementById('input-farmer-rate-hr').value = r;
+          syncFarmerRateUI(r);
         });
+      });
+
+      document.getElementById('input-farmer-rate-hr').addEventListener('input', (e) => {
+        syncFarmerRateUI(e.target.value);
       });
 
       document.querySelectorAll('.w-rate-preset').forEach(btn => {
         btn.addEventListener('click', () => {
-          document.getElementById('w-rate').value = btn.getAttribute('data-rate');
+          const r = btn.getAttribute('data-rate');
+          document.getElementById('w-rate').value = r;
+          syncWaterRateUI(r);
           updateWaterPreview();
         });
+      });
+
+      document.getElementById('w-rate').addEventListener('input', (e) => {
+        syncWaterRateUI(e.target.value);
       });
 
       document.getElementById('btn-add-farmer-top').addEventListener('click', openAddFarmerModal);
@@ -1423,13 +1506,12 @@
         openConfirm('किसान हटाएं', `क्या आप ${f.name} और उनका सारा खाता हटाना चाहते हैं?`, async () => {
           try {
             await api('/api/farmers/' + encodeURIComponent(f.id), { method: 'DELETE' });
-            state.farmers = state.farmers.filter(x => x.id !== f.id);
-            state.entries = state.entries.filter(x => x.farmerId !== f.id);
+            await refreshFromServer();
             selectedFarmerId = state.farmers[0]?.id || null;
             mobileView = 'list';
             saveState();
             renderAll();
-            showToast('किसान हटाया गया');
+            showToast('किसान ट्रैश में भेजा गया (वापस ला सकते हैं)');
           } catch (ex) { showToast(ex.message); }
         });
       });
@@ -1620,16 +1702,160 @@
       document.getElementById('btn-export-csv').addEventListener('click', exportCSV);
       document.getElementById('btn-mobile-csv').addEventListener('click', exportCSV);
 
+      function renderTrashModal() {
+        const body = document.getElementById('trash-list-body');
+        const emptyBtn = document.getElementById('btn-empty-trash');
+        const total = trashFarmers.length + trashEntries.length;
+        emptyBtn.classList.toggle('hidden', total === 0);
+
+        if (total === 0) {
+          body.innerHTML = '<div class="text-center py-10 text-sm text-slate-400">ट्रैश खाली है — कोई हटाया गया डेटा नहीं है।</div>';
+          return;
+        }
+
+        const allFarmersMap = new Map();
+        state.farmers.forEach(f => allFarmersMap.set(f.id, f.name));
+        trashFarmers.forEach(f => allFarmersMap.set(f.id, f.name));
+
+        let markup = '';
+
+        if (trashFarmers.length > 0) {
+          markup += '<div class="space-y-2"><div class="text-xs font-bold text-slate-500 uppercase tracking-wider">हटाए गए किसान (' + trashFarmers.length + ')</div>';
+          trashFarmers.forEach(f => {
+            markup += `
+              <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="text-sm font-bold text-slate-800 truncate">${escapeHtml(f.name)}</div>
+                  <div class="text-[11px] text-slate-500 truncate">${escapeHtml(f.phone || '')} • ${escapeHtml(f.village || DEFAULT_ADDRESS)}</div>
+                </div>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <button type="button" class="restore-farmer-btn px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold" data-id="${f.id}">वापस लाएं</button>
+                  <button type="button" class="perm-farmer-btn px-2.5 py-1.5 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-700 text-xs font-bold" data-id="${f.id}">हमेशा हटाएं</button>
+                </div>
+              </div>
+            `;
+          });
+          markup += '</div>';
+        }
+
+        if (trashEntries.length > 0) {
+          markup += '<div class="space-y-2"><div class="text-xs font-bold text-slate-500 uppercase tracking-wider">हटाई गई एंट्री (' + trashEntries.length + ')</div>';
+          trashEntries.forEach(e => {
+            const fname = allFarmersMap.get(e.farmerId) || 'किसान';
+            const badge = e.type === 'water'
+              ? '<span class="px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 text-[10px] font-bold">सिंचाई</span>'
+              : '<span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">जमा</span>';
+            markup += `
+              <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="flex items-center gap-1.5">
+                    ${badge}
+                    <span class="text-sm font-bold text-slate-800 truncate">${escapeHtml(fname)}</span>
+                    <span class="text-xs font-bold text-slate-700">${fmtINR(e.amount)}</span>
+                  </div>
+                  <div class="text-[11px] text-slate-500 truncate">${escapeHtml(e.date || '')}${e.note ? ' • ' + escapeHtml(e.note) : ''}</div>
+                </div>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <button type="button" class="restore-entry-btn px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold" data-id="${e.id}">वापस लाएं</button>
+                  <button type="button" class="perm-entry-btn px-2.5 py-1.5 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-700 text-xs font-bold" data-id="${e.id}">हमेशा हटाएं</button>
+                </div>
+              </div>
+            `;
+          });
+          markup += '</div>';
+        }
+
+        body.innerHTML = markup;
+
+        body.querySelectorAll('.restore-farmer-btn').forEach(btn => {
+          btn.addEventListener('click', async () => {
+            const id = btn.getAttribute('data-id');
+            try {
+              await api('/api/farmers/' + encodeURIComponent(id) + '/restore', { method: 'POST' });
+              await refreshFromServer();
+              selectedFarmerId = id;
+              renderAll();
+              renderTrashModal();
+              showToast('किसान और उसकी एंट्री वापस आ गईं');
+            } catch (ex) { showToast(ex.message); }
+          });
+        });
+
+        body.querySelectorAll('.perm-farmer-btn').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const id = btn.getAttribute('data-id');
+            openConfirm('हमेशा के लिए हटाएं', 'यह किसान हमेशा के लिए हट जाएगा और वापस नहीं आ पाएगा। क्या आप सुनिश्चित हैं?', async () => {
+              try {
+                await api('/api/farmers/' + encodeURIComponent(id) + '/permanent', { method: 'DELETE' });
+                await refreshFromServer();
+                renderAll();
+                renderTrashModal();
+                showToast('किसान हमेशा के लिए हटाया गया');
+              } catch (ex) { showToast(ex.message); }
+            });
+          });
+        });
+
+        body.querySelectorAll('.restore-entry-btn').forEach(btn => {
+          btn.addEventListener('click', async () => {
+            const id = btn.getAttribute('data-id');
+            try {
+              await api('/api/entries/' + encodeURIComponent(id) + '/restore', { method: 'POST' });
+              await refreshFromServer();
+              renderAll();
+              renderTrashModal();
+              showToast('एंट्री वापस आ गई');
+            } catch (ex) { showToast(ex.message); }
+          });
+        });
+
+        body.querySelectorAll('.perm-entry-btn').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const id = btn.getAttribute('data-id');
+            openConfirm('हमेशा के लिए हटाएं', 'यह एंट्री हमेशा के लिए हट जाएगी। क्या आप सुनिश्चित हैं?', async () => {
+              try {
+                await api('/api/entries/' + encodeURIComponent(id) + '/permanent', { method: 'DELETE' });
+                await refreshFromServer();
+                renderAll();
+                renderTrashModal();
+                showToast('एंट्री हमेशा के लिए हटाई गई');
+              } catch (ex) { showToast(ex.message); }
+            });
+          });
+        });
+      }
+
+      async function openTrashModal() {
+        await refreshFromServer();
+        renderTrashModal();
+        openModal('modal-trash');
+        lucide.createIcons();
+      }
+
+      document.getElementById('btn-trash').addEventListener('click', openTrashModal);
+      document.getElementById('btn-footer-trash').addEventListener('click', openTrashModal);
+      document.getElementById('btn-empty-trash').addEventListener('click', () => {
+        openConfirm('ट्रैश खाली करें', 'ट्रैश का सारा डेटा हमेशा के लिए मिट जाएगा। क्या आप सुनिश्चित हैं?', async () => {
+          try {
+            await api('/api/trash', { method: 'DELETE' });
+            await refreshFromServer();
+            renderAll();
+            renderTrashModal();
+            showToast('ट्रैश खाली कर दिया गया');
+          } catch (ex) { showToast(ex.message); }
+        });
+      });
+
       document.getElementById('btn-clear-all').addEventListener('click', () => {
-        openConfirm('सारा डेटा मिटाएं', 'क्या आप सभी किसानों और एंट्री को हटाना चाहते हैं?', async () => {
+        openConfirm('सारा डेटा मिटाएं', 'क्या आप सभी किसानों और एंट्री को ट्रैश में भेजना चाहते हैं?', async () => {
           try {
             await api('/api/state', { method: 'DELETE' });
-            state = getEmptyData();
+            await refreshFromServer();
             selectedFarmerId = null;
             mobileView = 'list';
             saveState();
             renderAll();
-            showToast('सारा डेटा हटाया गया');
+            showToast('सारा डेटा ट्रैश में भेजा गया (वापस ला सकते हैं)');
           } catch (ex) { showToast(ex.message); }
         });
       });
